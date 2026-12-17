@@ -2,7 +2,9 @@ BizHawk/
 rom/
 *.nds
 *.sav
-*.SaveRAM
 *.State
-*.bak
 __pycache__/
+build/
+dist/
+*.spec
+*.exe
