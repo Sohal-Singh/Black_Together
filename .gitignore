@@ -1,0 +1,8 @@
+BizHawk/
+rom/
+*.nds
+*.sav
+*.SaveRAM
+*.State
+*.bak
+__pycache__/
