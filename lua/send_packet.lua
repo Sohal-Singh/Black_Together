@@ -222,6 +222,7 @@ while true do
     end
   end
   
+  gui.clearGraphics()
   local okd, errd = pcall(draw_remote)
   if not okd then console.log("draw error: " .. tostring(errd)); remote = nil end
   pcall(tune)
