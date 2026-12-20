@@ -2,7 +2,7 @@
 
 A multiplayer overlay for Pokémon Black (Europe) on the BizHawk emulator. Each player runs their own copy of the game. The program reads your position from memory, sends it to the other players, and draws them as a sprite with a name tag on your screen when you are on the same map. The games never talk to each other, and nothing in the game or save is modified.
 
-**Status:** tested with two instances on one PC and with two laptops on the same WiFi network. Internet play is not yet tested.
+**Status:** tested with two instances on one PC, two laptops on the same WiFi, and two laptops on different WiFi networks over Tailscale. Three or more players are not supported yet.
 
 **Not included:** collisions, trading, battles, or any interaction between players.
 
@@ -72,9 +72,19 @@ Use `config.ini` and `config_B.ini` with swapped ports (`7001`/`7002`, and `9000
 
 If the PCs cannot reach each other, test with `ping <other PC's IP>` first.
 
-### Over the internet
+### Over the internet (Tailscale)
 
-Not yet tested. A VPN tool that gives each player a private address is the likely route; use that address as `peer`.
+Players on different networks connect through [Tailscale](https://tailscale.com), a free VPN-style tool that gives each PC a private address.
+
+1. Everyone installs Tailscale and signs in with their own Google, Microsoft or Apple account.
+2. One person (the host) opens the admin console, goes to **Users**, and chooses **Invite external users**. Invite each friend by email (or generate a link).
+3. Each friend accepts the invite in a browser, signs in, then makes sure their Tailscale app is switched to the host's network. Right-click the Tailscale tray icon to switch accounts if needed.
+4. In the admin console's **Machines** page, everyone notes their own `100.x.x.x` address and sends it to the others.
+5. Check the connection first: `ping <the other player's 100.x address>`.
+6. Set `config.ini` the same way as for a local network, but with `peer = <their 100.x address>:7001`, `udp_bind = 0.0.0.0` and a different `name` for each player.
+7. Run `launch.exe`.
+
+Only invite people you trust: anyone in your Tailscale network can reach the port the program listens on. Check Tailscale's website for its current free-plan limits and terms.
 
 ## Troubleshooting
 
@@ -86,6 +96,10 @@ Not yet tested. A VPN tool that gives each player a private address is the likel
 - **Firewall:** if the helper window keeps showing `other: none`, Windows Firewall may be blocking the port. Allow it for private networks, or run this once in an Administrator PowerShell:
   `New-NetFirewallRule -DisplayName "Black Together UDP" -Direction Inbound -Protocol UDP -LocalPort 7001 -Action Allow -Profile Private`
 - **Helper output:** the console shows lines like `mine: ... | other: ...`. `other: none` means no packets are arriving.
+- **Ping works but no sprite over Tailscale:** you shouldn't normally need to change anything, but if Windows Firewall is blocking the program, allow `helper.exe` when Windows asks, or check that it is allowed in Windows Defender Firewall settings. As a last resort, an Administrator PowerShell can add a rule for the port, restricted to Tailscale's addresses:
+  `New-NetFirewallRule -DisplayName "Black Together UDP (Tailscale)" -Direction Inbound -Protocol UDP -LocalPort 7001 -Action Allow -RemoteAddress 100.64.0.0/10`
+- **Stopped working after some weeks:** Tailscale may need you to sign in again (key expiry).
+- **Second account does not show up as a machine:** the Tailscale app is probably still on the old network. Switch accounts from the tray icon.
 
 ## Limits
 
