@@ -1,10 +1,40 @@
-BizHawk/
+# --- game files and emulator ---
 rom/
+BizHawk/
 *.nds
 *.sav
 *.State
-__pycache__/
+
+# --- built programs and release packages ---
+*.exe
 build/
 dist/
 *.spec
-*.exe
+
+# --- Python ---
+__pycache__/
+*.pyc
+
+# --- second test copy of the lua folder (same-PC testing) ---
+lua_B/
+
+# --- lua folder: track only the real files, ignore everything else ---
+lua/*
+!lua/send_packet.lua
+!lua/socket_pos.lua
+!lua/profile_pokemon_black_eu.lua
+!lua/hero_male.png
+
+# --- scratch and test scripts in the main folder ---
+check_shot.py
+pipe_test.py
+video_net_test.py
+
+# --- generated while the program runs ---
+cap.png
+peer_top.jpg
+peer_bottom.jpg
+*.tmp
+
+# --- editor, OS, logs, backups ---
+.vscode/

@@ -39,6 +39,8 @@ helper = subprocess.Popen(helper_cmd + [
     "--udp", cfg["network"]["udp_port"],
     "--peer", cfg["network"]["peer"],
     "--udp-bind", cfg["network"]["udp_bind"],
+    "--udp-bind", cfg["network"]["udp_bind"],
+    "--video-dir", os.path.dirname(lua),
 ])
 time.sleep(1.5)   # let the helper start listening before BizHawk connects
 

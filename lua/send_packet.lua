@@ -1,7 +1,11 @@
+-- Sends this player's state to the local helper and draws the other player.
+-- Also shares this player's screen during battles and shows the other player's battle.
+-- Launched by launch.exe with: --lua=<this file> --socket_ip=127.0.0.1 --socket_port=<tcp_port>
 local PROFILE_FILE = "profile_pokemon_black_eu.lua"
-local SEND_EVERY = 4
-local SETTLE_SAMPLES = 2
-local DEBUG = false
+local SEND_EVERY = 4        -- frames between position sends
+local SETTLE_SAMPLES = 2    -- samples held back after a matrix change
+local CAP_EVERY = 4         -- frames between screenshots while in a battle
+local CACHE_EVERY = 2       -- frames between image cache clears while the mirror is shown
 
 local function script_dir()
   local ok, info = pcall(debug.getinfo, 1, "S")
@@ -11,12 +15,20 @@ local function script_dir()
   return ""
 end
 
-local P = dofile(script_dir() .. PROFILE_FILE)
+local DIR = script_dir()
+local P = dofile(DIR .. PROFILE_FILE)
+assert(P.battle and P.menu, "add the battle and menu entries to the profile")
+local SPR = P.sprite
+local SPR_PATH = DIR .. SPR.file
+local CAP_FILE = DIR .. "cap.png"
+local TOP_FILE = DIR .. "peer_top.jpg"
+local BOT_FILE = DIR .. "peer_bottom.jpg"
 local function u16(a) return memory.read_u16_le(a - P.base, P.domain) end
 local function u8(a) return memory.read_u8(a - P.base, P.domain) end
 
 comm.socketServerSetTimeout(2000)  -- unit unverified
 
+-- Reply is "none" or "name|matrix|x|y|xfrac|yfrac|dir|age_ms"
 local function parse_other(r)
   if not r or r == "none" then return nil end
   local f = {}
@@ -33,9 +45,9 @@ end
 local remote = nil           -- last received state, nil = no peer
 local last_matrix, settle = nil, 0
 local failed = false
-local last_reply = os.clock()
 
-local shown = nil   -- smoothed position of the remote player (tiles)
+-- smoothed position of the remote player (tiles)
+local shown = nil
 
 local function on_packet()
   if not remote then shown = nil; return end
@@ -56,6 +68,7 @@ local function step_shown()
   shown.y = shown.y + (shown.ty - shown.y) * P.smooth
 end
 
+-- camera with a velocity-based correction (RAM value runs ahead of the picture)
 local hist = {}
 local HIST_N = 4
 
@@ -77,20 +90,7 @@ local function cam_estimate()
   return cx + vx * P.cam_lag, cy + vy * P.cam_lag
 end
 
-local prev_keys = {}
-local function tune()
-  local k = input.get()
-  if k["U"] and not prev_keys["U"] then
-    P.cam_lag = P.cam_lag + 0.5
-    console.log("cam_lag " .. P.cam_lag)
-  end
-  if k["I"] and not prev_keys["I"] then
-    P.cam_lag = P.cam_lag - 0.5
-    console.log("cam_lag " .. P.cam_lag)
-  end
-  prev_keys = k
-end
-
+-- fallback marker if the sprite cannot be drawn
 local function draw_arrow(sx, sy, dir)
   local v = P.dir_vec[dir]
   if not v then return end
@@ -99,22 +99,15 @@ local function draw_arrow(sx, sy, dir)
   local tx, ty = sx + vx * L, sy + vy * L
   local col = 0xFFFFFFFF
   gui.drawLine(sx, sy, tx, ty, col)
-  -- arrowhead: two short strokes back from the tip
   local px, py = -vy, vx
   gui.drawLine(tx, ty, tx - vx * 3 + px * 3, ty - vy * 3 + py * 3, col)
   gui.drawLine(tx, ty, tx - vx * 3 - px * 3, ty - vy * 3 - py * 3, col)
 end
 
-local SPR = P.sprite
-local SPR_PATH = (debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*[/\\])") or "") .. SPR.file
-
+-- walk/run animation state from the smoothed position
 local motion = { v = 0, phase = 0, px = nil, py = nil }
-local vprev, warned = false, false
 
 local function update_motion()
-  local kd = input.get()["V"]
-  if kd and not vprev then console.log(string.format("speed %.4f", motion.v)) end
-  vprev = kd
   if not shown then motion.px = nil; motion.v = 0; return end
   if motion.px then
     local ddx, ddy = shown.x - motion.px, shown.y - motion.py
@@ -125,6 +118,8 @@ local function update_motion()
   end
   motion.px, motion.py = shown.x, shown.y
 end
+
+local warned = false
 
 local function draw_sprite(sx, sy, d)
   local row = SPR.row[remote.dir]
@@ -161,45 +156,72 @@ local function hidden()
 end
 
 local function draw_remote()
-  local cx, cy = cam_estimate()
+  local cx, cy = cam_estimate()          -- every frame, keeps the history current
   if not remote or not shown then return end
   step_shown()
   update_motion()
-  
   if hidden() then return end
-
-  local matrix = u16(P.matrix)
-  if remote.matrix ~= matrix then return end
+  if remote.matrix ~= u16(P.matrix) then return end
 
   local dx = shown.x - cx
   local dy = shown.y - cy
-
   local d = 1 - P.persp_b * dy
   if d < 0.2 then return end
   local sx = math.floor(P.screen_x + P.center_x + P.persp_ax * dx / d + 0.5)
   local sy = math.floor(P.screen_y + P.center_y + P.persp_ay * dy / d + 0.5)
-
-  if DEBUG then
-    console.log(string.format("cam %.4f %.4f | tgt %.4f %.4f | shown %.4f %.4f | px %d %d",
-    cx, cy, shown.tx, shown.ty, shown.x, shown.y, sx, sy))
-  end
-
   if sx < P.screen_x or sx > P.screen_x + P.screen_w - 1 then return end
   if sy < P.screen_y or sy > P.screen_y + P.screen_h - 1 then return end
-  
-    local ok, top = draw_sprite(sx, sy, d)
-  if not ok then   -- fall back to the dot and arrow
+
+  local ok, top = draw_sprite(sx, sy, d)
+  if not ok then
     gui.drawEllipse(sx - 4, sy - 4, 8, 8, 0xFF000000, 0xFFFF3030)
     draw_arrow(sx, sy, remote.dir)
     top = sy - 12
   end
   gui.drawString(sx - 8, top - 12, remote.name, 0xFFFFFFFF, 0xC0000000)
-
-
 end
 
+-- ------------------------------------------------------------ battle viewer
+local function flag_on(h)
+  local v = u8(h.addr)
+  if h.eq then return v == h.eq end
+  return v >= h.min and v <= h.max
+end
+
+local HAS_IO = io ~= nil and io.open ~= nil
+local function exists(path)
+  if not HAS_IO then return true end   -- cannot check, so just try to draw
+  local ok, f = pcall(io.open, path, "rb")
+  if ok and f then
+    f:close()
+    return true
+  end
+  return false
+end
+
+pcall(client.setscreenshotosd, false)
+pcall(client.displaymessages, false)
+
+local okgc, GC = pcall(function() return luanet.import_type("System.GC") end)
+if not okgc then GC = nil end
+
+local start = emu.framecount()
+local view_on, show_top = true, true     -- V toggles the viewer, B switches top/bottom
+local was_v, was_b = false, false
+local mirror_active = false
+local last_cap = -1000
+
 while true do
-  if not failed and emu.framecount() % SEND_EVERY == 0 then
+  local n = emu.framecount()
+  local k = input.get()
+  if k["V"] and not was_v then view_on = not view_on end
+  if k["B"] and not was_b then show_top = not show_top end
+  was_v, was_b = k["V"], k["B"]
+
+  local my_battle = flag_on(P.battle)
+  local my_menu = flag_on(P.menu)
+
+  if not failed and n % SEND_EVERY == 0 then
     local ok, err = pcall(function()
       local matrix = u16(P.matrix)
       if last_matrix ~= nil and matrix ~= last_matrix then settle = SETTLE_SAMPLES end
@@ -214,17 +236,40 @@ while true do
       comm.socketServerSend(msg)
       remote = parse_other(comm.socketServerResponse())
       on_packet()
-      if remote then last_reply = os.clock() end
     end)
     if not ok then
       console.log("send error: " .. tostring(err))
       failed = true
     end
   end
-  
-  gui.clearGraphics()
+
+  -- share this player's screen while in a battle (the helper sends cap.png)
+  if my_battle and n % CAP_EVERY == 0 then
+    client.screenshot(CAP_FILE)
+    last_cap = n
+  end
+  if mirror_active and n % CACHE_EVERY == 0 then gui.clearImageCache() end
+  if GC and n % 60 == 0 and n - last_cap < 180 then pcall(function() GC.Collect() end) end
+
+  gui.clearGraphics()   -- required: without it a stale sprite stays on screen
   local okd, errd = pcall(draw_remote)
-  if not okd then console.log("draw error: " .. tostring(errd)); remote = nil end
-  pcall(tune)
+  if not okd then console.log("draw error: " .. tostring(errd)); remote = nil; shown = nil end
+
+  -- the other player's battle on this player's bottom screen
+  mirror_active = false
+  if n - start > 90 and not my_menu and not my_battle then
+    local pic = show_top and TOP_FILE or BOT_FILE
+    if view_on and exists(pic) then
+      local ok = pcall(gui.drawImageRegion, pic, 0, 0, 256, 192, 256, 0, 256, 192)
+      if ok then
+        mirror_active = true
+        gui.drawString(258, 2, show_top and "peer top" or "peer bottom", 0xFFFFFFFF, 0xC0000000)
+      end
+    end
+    if not mirror_active then
+      gui.drawString(258, 178, view_on and "Battle viewer: ON" or "Battle viewer: OFF",
+        0xFFFFFFFF, 0xC0000000)
+    end
+  end
   emu.frameadvance()
 end

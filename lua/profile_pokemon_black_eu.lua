@@ -80,6 +80,9 @@ return {
   hide = {
     { addr = 0x022597E8, min = 1, max = 10 },   -- battle: 1 during, 3 in the outro; 92 after a load is leftover data
     { addr = 0x022150AC, eq = 20 },             -- menus and door fades (36 when closed)
-  }
+  },
+
+  battle = { addr = 0x022597E8, min = 1, max = 10 },
+  menu   = { addr = 0x022150AC, eq = 20 },
 
 }
