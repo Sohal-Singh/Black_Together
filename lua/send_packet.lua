@@ -210,6 +210,7 @@ local view_on, show_top = true, true     -- V toggles the viewer, B switches top
 local was_v, was_b = false, false
 local mirror_active = false
 local last_cap = -1000
+local my_battle = false
 
 while true do
   local n = emu.framecount()
@@ -218,7 +219,12 @@ while true do
   if k["B"] and not was_b then show_top = not show_top end
   was_v, was_b = k["V"], k["B"]
 
-  local my_battle = flag_on(P.battle)
+  if not flag_on(P.battle) then
+    my_battle = false
+  elseif not P.battle_start or flag_on(P.battle_start) then
+    my_battle = true   -- stays on until the battle flag drops
+  end
+  
   local my_menu = flag_on(P.menu)
 
   if not failed and n % SEND_EVERY == 0 then

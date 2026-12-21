@@ -78,11 +78,12 @@ return {
   },
 
   hide = {
-    { addr = 0x022597E8, min = 1, max = 10 },   -- battle: 1 during, 3 in the outro; 92 after a load is leftover data
+    { addr = 0x022565E8, eq = 1 },   -- battle (and healing)
     { addr = 0x022150AC, eq = 20 },             -- menus and door fades (36 when closed)
   },
 
-  battle = { addr = 0x022597E8, min = 1, max = 10 },
+  battle = { addr = 0x022565E8, eq = 1 },         -- on from battle intro to end (also during healing)
+  battle_start = { addr = 0x0225672D, eq = 1 },   -- only in real battles; turns on a bit later
   menu   = { addr = 0x022150AC, eq = 20 },
 
 }
