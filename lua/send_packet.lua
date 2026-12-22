@@ -661,5 +661,6 @@ while true do
     if chat_open then draw_input(n) end
   end)
   if not okc then console.log("chat draw error: " .. tostring(errc)) end
-  emu.frameadvance()
+  client.unpause()
+  emu.yield()
 end
