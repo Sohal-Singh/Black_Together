@@ -394,6 +394,7 @@ local function draw_remote(cx, cy, n)
   if peer_bubble and n < peer_bubble.untilf then
     draw_bubble(sx, top - 14, peer_bubble.lines)
   end
+  return true
 end
 
 -- bubble above this player's own character
@@ -408,10 +409,141 @@ local function draw_local_bubble(cx, cy, n)
   draw_bubble(sx, math.floor(top) - 2, my_bubble.lines)
 end
 
+-- ------------------------------------------------------------ arrow to the other player
+local AR = P.arrow or {}
+local AR_ON = AR.enabled ~= false
+local AR_DEBUG = AR.debug == true
+local JUMP_TILES = AR.jump_tiles or 8         -- bigger position change at an area change = jump
+local SETTLE_FRAMES = AR.settle_frames or 10  -- wait after own area change before comparing positions
+local ARRIVE_TILES = AR.arrive_tiles or 3     -- a last-known spot this close needs no arrow
+local AR_MARGIN = AR.margin or 14
+local AR_SIZE = AR.size or 14
+
+-- last known position of the other player in each coordinate frame (keyed by frame root)
+local lastpos = {}
+
+-- areas (matrix values) joined without a position jump share one coordinate frame
+local uf = {}
+local function find(m)
+  local p = uf[m]
+  while p and p ~= m do m = p; p = uf[m] end
+  return m
+end
+local function union(a, b)
+  local ra, rb = find(a), find(b)
+  if ra == rb then return end
+  uf[ra] = rb
+  local la, lb = lastpos[ra], lastpos[rb]          -- keep the newer known position
+  if la and (not lb or la.t > lb.t) then lastpos[rb] = la end
+  lastpos[ra] = nil
+end
+local function far(x1, y1, x2, y2) return math.max(math.abs(x1 - x2), math.abs(y1 - y2)) end
+
+local me, me_pending = nil, nil         -- own state { m, x, y } and an area change being checked
+local r_last = nil                      -- previous sample of the other player
+local arrived = nil                     -- last-known spot we are already standing at
+
+local function track_me()
+  local m = u16(P.matrix)
+  local x = u16(P.x_tile) + u16(P.x_frac) / 65536
+  local y = u16(P.y_tile) + u16(P.y_frac) / 65536
+  if not me then me = { m = m, x = x, y = y }; return end
+  if me_pending then
+    me_pending.frames = me_pending.frames - 1
+    if me_pending.frames <= 0 then
+      local from = me_pending.from
+      local d = far(x, y, from.x, from.y)
+      if d <= JUMP_TILES then union(from.m, m) end
+      if AR_DEBUG then
+        console.log(string.format("[arrow] my area %d -> %d, moved %.1f tiles: %s", from.m, m, d,
+          d <= JUMP_TILES and "continuous" or "jump"))
+      end
+      me = { m = m, x = x, y = y }
+      me_pending = nil
+    end
+    return
+  end
+  if m ~= me.m then
+    me_pending = { from = me, frames = SETTLE_FRAMES }   -- position may lag the area value
+  else
+    me.x, me.y = x, y
+  end
+end
+
+-- runs when a reply arrives. Remembers where the other player was last seen in each frame, so after a jump
+-- (a building) the spot where he left that frame is kept, whatever you do in between.
+local function track_remote()
+  if not remote then r_last, lastpos, arrived = nil, {}, nil; return end
+  local s = { m = remote.matrix, x = remote.x + remote.xf / 65536, y = remote.y + remote.yf / 65536 }
+  if r_last and s.m ~= r_last.m then
+    local d = far(s.x, s.y, r_last.x, r_last.y)
+    if d <= JUMP_TILES then union(r_last.m, s.m) end   -- continuous: one coordinate frame
+    if AR_DEBUG then
+      console.log(string.format("[arrow] peer area %d -> %d, moved %.1f tiles: %s", r_last.m, s.m, d,
+        d <= JUMP_TILES and "continuous" or "jump"))
+    end
+  end
+  lastpos[find(s.m)] = { x = s.x, y = s.y, t = emu.framecount() }
+  r_last = s
+end
+
+local function draw_peer_arrow(sprite_drawn)
+  if not AR_ON or sprite_drawn or not me or me_pending then return end
+  local tgt = lastpos[find(me.m)]          -- where he is (or was last) in the frame we are in
+  if not tgt or hidden() then return end
+  local dx, dy = tgt.x - me.x, tgt.y - me.y
+  local dist = math.sqrt(dx * dx + dy * dy)
+
+  -- a last-known spot (he is not in our frame now): no arrow once we are there
+  local stale = not remote or find(remote.matrix) ~= find(me.m)
+  if stale then
+    if arrived == tgt then
+      if dist > ARRIVE_TILES + 2 then arrived = nil else return end
+    elseif dist < ARRIVE_TILES then
+      arrived = tgt
+      return
+    end
+  else
+    arrived = nil
+  end
+
+  local vx, vy = P.persp_ax * dx, P.persp_ay * dy     -- direction as it appears on screen
+  local len = math.sqrt(vx * vx + vy * vy)
+  if len < 1 then return end
+  vx, vy = vx / len, vy / len
+
+  local cx0, cy0 = P.screen_x + P.center_x, P.screen_y + P.center_y
+  local left, right = P.screen_x + AR_MARGIN, P.screen_x + P.screen_w - 1 - AR_MARGIN
+  local top, bottom = P.screen_y + AR_MARGIN, P.screen_y + P.screen_h - 1 - AR_MARGIN
+  local t = math.huge
+  if vx > 1e-6 then t = math.min(t, (right - cx0) / vx) elseif vx < -1e-6 then t = math.min(t, (left - cx0) / vx) end
+  if vy > 1e-6 then t = math.min(t, (bottom - cy0) / vy) elseif vy < -1e-6 then t = math.min(t, (top - cy0) / vy) end
+  local ax, ay = cx0 + vx * t, cy0 + vy * t          -- arrow centre on the screen edge
+
+  local tipx, tipy = ax + vx * AR_SIZE * 0.6, ay + vy * AR_SIZE * 0.6
+  local bx, by = ax - vx * AR_SIZE * 0.4, ay - vy * AR_SIZE * 0.4
+  local w = AR_SIZE * 0.45
+  local px, py = -vy, vx
+  local lx, ly, rx, ry = bx + px * w, by + py * w, bx - px * w, by - py * w
+  for i = -w, w, 0.5 do                               -- fill with lines (white)
+    gui.drawLine(tipx, tipy, bx + px * i, by + py * i, 0xFFFFFFFF)
+  end
+  gui.drawLine(tipx, tipy, lx, ly, 0xFF000000)        -- outline (black)
+  gui.drawLine(tipx, tipy, rx, ry, 0xFF000000)
+  gui.drawLine(lx, ly, rx, ry, 0xFF000000)
+end
+
+local arrow_err_shown = false
 local function draw_world(n)
+  local ok1, e1 = pcall(track_me)
   local cx, cy = cam_estimate()          -- every frame, keeps the history current
-  draw_remote(cx, cy, n)
+  local drawn = draw_remote(cx, cy, n)
   draw_local_bubble(cx, cy, n)
+  local ok2, e2 = pcall(draw_peer_arrow, drawn)
+  if (not ok1 or not ok2) and not arrow_err_shown then
+    arrow_err_shown = true
+    console.log("arrow error: " .. tostring(not ok1 and e1 or e2))
+  end
 end
 
 -- ------------------------------------------------------------ battle viewer
@@ -480,6 +612,11 @@ while true do
       remote = parse_other(comm.socketServerResponse())
       on_packet()
       on_chat(n)
+      local okt, errt = pcall(track_remote)
+      if not okt and not arrow_err_shown then
+        arrow_err_shown = true
+        console.log("arrow error: " .. tostring(errt))
+      end
     end)
     if not ok then
       console.log("send error: " .. tostring(err))

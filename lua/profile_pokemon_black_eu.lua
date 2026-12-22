@@ -99,6 +99,18 @@ return {
     font_size = nil,             -- nil = BizHawk default font
   },
 
+  -- Arrow to the other player (shown only when his sprite is not on screen).
+  -- Areas (matrix values) are linked as one coordinate frame when the position does not jump at an area change.
+  arrow = {
+    enabled       = true,
+    jump_tiles    = 8,    -- a position change bigger than this at an area change counts as a jump
+    settle_frames = 10,   -- frames to wait after your own area change before comparing positions
+    arrive_tiles  = 3,    -- no arrow to a last-known spot once you are this close (comes back beyond +2)
+    debug         = false, -- true: print every area change and whether it was a jump
+    margin        = 14,   -- distance from the screen edge, in pixels
+    size          = 14,   -- arrow size, in pixels
+  },
+
   hide = {
     { addr = 0x022565E8, eq = 1 },   -- battle (and healing)
     { addr = 0x022150AC, eq = 20 },             -- menus and door fades (36 when closed)
