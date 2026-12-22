@@ -208,10 +208,10 @@ local IGNORE = { left = true, right = true, up = true, down = true, tab = true,
 local function to_char(k, shift)
   local l = k:lower()
   if l == "space" then return " " end
-  if #k == 1 then
-    if k:match("%a") then return shift and k:upper() or k:lower() end
-    if k:match("%d") then return shift and SHIFT_DIGIT[k] or k end
-  end
+  if #k == 1 and k:match("%a") then return shift and k:upper() or k:lower() end
+  -- top-row digits: BizHawk's key name (e.g. "Number1" or "D1") is not confirmed, so accept the likely forms
+  local d = l:match("^%d$") or l:match("^number(%d)$") or l:match("^d(%d)$")
+  if d then return shift and SHIFT_DIGIT[d] or d end
   local kd = l:match("^keypad(%d)$")
   if kd then return kd end
   if shift and SHIFTED[l] then return SHIFTED[l] end
@@ -328,6 +328,25 @@ local function box_size(lines)
   local w = 0
   for _, l in ipairs(lines) do if #l > w then w = #l end end
   return math.floor(w * CHAR_W + 2 * PAD_X + 0.5), #lines * LINE_H + 2 * PAD_Y
+end
+
+-- Replaces emu.frameadvance(). BizHawk's own hotkeys (e.g. F = Frame Advance) still fire while typing
+-- and pause the emulator, and a script waiting in frameadvance would then stall. While the chat is open
+-- (and once more after it closes) un-pause and wait for the next frame with emu.yield instead.
+local chat_was_open = false
+local function next_frame()
+  if chat_open or chat_was_open then
+    chat_was_open = chat_open
+    local f = emu.framecount()
+    local guard = 0
+    repeat
+      client.unpause()
+      emu.yield()
+      guard = guard + 1
+    until emu.framecount() ~= f or guard > 2000
+  else
+    emu.frameadvance()
+  end
 end
 
 -- white box with black text, top-left at (x, y)
@@ -661,6 +680,5 @@ while true do
     if chat_open then draw_input(n) end
   end)
   if not okc then console.log("chat draw error: " .. tostring(errc)) end
-  client.unpause()
-  emu.yield()
+  next_frame()
 end
