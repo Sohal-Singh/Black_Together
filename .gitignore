@@ -24,6 +24,7 @@ lua/*
 !lua/socket_pos.lua
 !lua/profile_pokemon_black_eu.lua
 !lua/hero_male.png
+!lua/chat_test.lua
 
 # --- scratch and test scripts in the main folder ---
 check_shot.py

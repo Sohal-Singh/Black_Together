@@ -101,6 +101,21 @@ While one player is in a battle, the other can watch it on their own bottom scre
 - It needs the Pillow library only if you run the helper from Python source; the `.exe` already contains it. If Pillow is missing, the helper prints a message and the rest of the overlay still works.
 - BizHawk's on-screen messages are switched off while the script runs, so that "saved" messages from the screenshots do not cover the screen.
 
+## Chat
+
+Press **T** to open a text box at the bottom of the game screen (the picture dims slightly while you type).
+Type your message and press **Enter** to send it, or **Esc** to cancel. Messages are up to 100 characters.
+
+- The other player's message appears in a white bubble above their character. Your own appears above yours.
+- Recent messages are also listed in a small chat area at the bottom left of the game screen.
+- Game buttons are blocked while the box is open, but BizHawk's own hotkeys still work. Digit keys change
+  the savestate slot (BizHawk hotkey), so keep that in mind if you use quick-save.
+- Both players need this version of `lua\socket_pos.lua` and the profile. Nothing changes in `helper.exe`.
+- Settings (key, length, display time, box sizes) are in the `chat` table in `lua\profile_pokemon_black_eu.lua`.
+  To resize the boxes, run `lua\chat_test.lua` instead of `socket_pos.lua` (Up/Down select a value,
+  Left/Right change it, P prints the line to copy into the profile).
+
+
 ## Troubleshooting
 
 - **"File not found" on start:** check the `[paths]` section of `config.ini` against your actual filenames.

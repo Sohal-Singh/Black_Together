@@ -27,7 +27,6 @@ return {
   matrix = 0x02251192,   -- global map grid: same for whole overworld, equals zone indoors
 
   -- Movement speed in sub-units per frame (|change in x| + |change in y|).
-  -- Fill in after measuring with the HUD. Leave nil until measured.
   speeds = {
     walk = 4096,  -- measured: 8192 every 2 frames
     run  = nil,   -- measure when Running Shoes unlocked
@@ -47,26 +46,26 @@ return {
   cam_x_tile = 0x02282336,
   cam_y_frac = 0x0228233C,
   cam_y_tile = 0x0228233E,
-  
-  smooth    = 0.5,  -- fraction of the remaining gap closed per frame
+
+  smooth    = 0.5,   -- fraction of the remaining gap closed per frame
   snap_dist = 8,     -- tiles; a bigger jump on the same map is treated as a teleport
 
-  cam_lag = -2.5,   -- frames; positive or negative, tuned by eye
+  cam_lag = -2.5,    -- frames; positive or negative, tuned by eye
 
-  dir_vec = { 
-    [0] = {0, -1}, 
-    [1] = {-1, 0}, 
-    [2] = {0, 1}, 
-    [3] = {1, 0} 
+  dir_vec = {
+    [0] = {0, -1},
+    [1] = {-1, 0},
+    [2] = {0, 1},
+    [3] = {1, 0},
   },
 
-  arrow_len = 10,
+  arrow_len = 10,    -- fallback arrow when the sprite cannot be drawn
 
   sprite = {
     file = "hero_male.png",
     cell_w = 28,
     cell_h = 34,
-    row = { [0] = 0, [1] = 2, [2] = 1, [3] = 3 },
+    row = { [0] = 0, [1] = 2, [2] = 1, [3] = 3 },   -- game facing -> sheet row
     idle = 0,
     walk = { 1, 2 },
     run = { 3, 4, 5 },
@@ -74,16 +73,34 @@ return {
     off_x = 0,
     off_y = 4,
     stride = 0.7,
-    run_speed = 0.09,
+    run_speed = 0.09,   -- confirmed by testing
+  },
+
+  -- Battle flags (found with ramfilter.lua; a better single flag is still on the to-do list).
+  -- battle: 1 from the battle intro to the end, also during healing at a Pokemon Center.
+  -- battle_start: only 1 in real battles and turns on a little later; the viewer starts capturing
+  -- when it is on and stops when `battle` drops.
+  battle       = { addr = 0x022565E8, eq = 1 },
+  battle_start = { addr = 0x0225672D, eq = 1 },
+  menu   = { addr = 0x022150AC, eq = 20 },             -- battle viewer: hidden while this is on
+
+  -- Chat (T opens the text box, Enter sends, Esc cancels). Box sizes were tuned with chat_tune.lua,
+  -- which prints the size values ready to paste here.
+  chat = {
+    open_key      = "t",
+    max_len       = 100,         -- characters per message
+    bubble_chars  = 22,          -- wrap width of the bubble above a sprite
+    bubble_frames = 360,         -- bubble lifetime (60 frames = 1 s)
+    send_frames   = 90,          -- message is attached to the position packets this long
+    log_frames    = 600,         -- log entries stay this long when the box is closed
+    log_entries   = 4,
+    dim           = 0x66000000,  -- darkening while typing (ARGB)
+    char_w = 7.6, line_h = 14, pad_x = 2, pad_y = 2, text_dx = -2, text_dy = -2,
+    font_size = nil,             -- nil = BizHawk default font
   },
 
   hide = {
     { addr = 0x022565E8, eq = 1 },   -- battle (and healing)
     { addr = 0x022150AC, eq = 20 },             -- menus and door fades (36 when closed)
   },
-
-  battle = { addr = 0x022565E8, eq = 1 },         -- on from battle intro to end (also during healing)
-  battle_start = { addr = 0x0225672D, eq = 1 },   -- only in real battles; turns on a bit later
-  menu   = { addr = 0x022150AC, eq = 20 },
-
 }

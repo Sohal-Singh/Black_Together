@@ -1,5 +1,6 @@
 -- Sends this player's state to the local helper and draws the other player.
 -- Also shares this player's screen during battles and shows the other player's battle.
+-- Chat: T opens a text box, Enter sends, Esc cancels. Text rides on the position packets.
 -- Launched by launch.exe with: --lua=<this file> --socket_ip=127.0.0.1 --socket_port=<tcp_port>
 local PROFILE_FILE = "profile_pokemon_black_eu.lua"
 local SEND_EVERY = 4        -- frames between position sends
@@ -28,18 +29,27 @@ local function u8(a) return memory.read_u8(a - P.base, P.domain) end
 
 comm.socketServerSetTimeout(2000)  -- unit unverified
 
--- Reply is "none" or "name|matrix|x|y|xfrac|yfrac|dir|age_ms"
+-- Reply is "none" or "name|matrix|x|y|xfrac|yfrac|dir[|chat_id|chat_text]|age_ms"
+-- (the chat fields are only present while the other player is sending a message)
+local function unescape(t)
+  return (t:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
 local function parse_other(r)
   if not r or r == "none" then return nil end
   local f = {}
   for part in string.gmatch(r, "[^|]+") do f[#f + 1] = part end
   if #f < 8 then return nil end
-  return {
+  local o = {
     name = f[1], matrix = tonumber(f[2]),
     x = tonumber(f[3]), y = tonumber(f[4]),
     xf = tonumber(f[5]), yf = tonumber(f[6]),
-    dir = tonumber(f[7]), age = tonumber(f[8]),
+    dir = tonumber(f[7]), age = tonumber(f[#f]),
   }
+  if #f >= 10 then
+    o.chat_id, o.chat_text = f[8], unescape(f[9])
+  end
+  return o
 end
 
 local remote = nil           -- last received state, nil = no peer
@@ -155,22 +165,224 @@ local function hidden()
   return false
 end
 
-local function draw_remote()
-  local cx, cy = cam_estimate()          -- every frame, keeps the history current
+-- game position (tiles, relative to the camera) -> screen pixels; nil if off the game screen
+local function project(tx, ty, cx, cy)
+  local dx, dy = tx - cx, ty - cy
+  local d = 1 - P.persp_b * dy
+  if d < 0.2 then return nil end
+  local sx = math.floor(P.screen_x + P.center_x + P.persp_ax * dx / d + 0.5)
+  local sy = math.floor(P.screen_y + P.center_y + P.persp_ay * dy / d + 0.5)
+  if sx < P.screen_x or sx > P.screen_x + P.screen_w - 1 then return nil end
+  if sy < P.screen_y or sy > P.screen_y + P.screen_h - 1 then return nil end
+  return sx, sy, d
+end
+
+-- ------------------------------------------------------------ chat
+local C = P.chat or {}      -- all chat settings live in the profile; these are only fallbacks
+local MAX_LEN = C.max_len or 100                   -- characters per message
+local OPEN_KEY = (C.open_key or "t"):lower()
+local BUBBLE_CHARS = C.bubble_chars or 22          -- wrap width of the bubble above a sprite
+local BUBBLE_FRAMES = C.bubble_frames or 360       -- how long a bubble stays (60 frames = 1 s)
+local SEND_CHAT_FRAMES = C.send_frames or 90       -- how long a message is attached to the position packets
+local LOG_FRAMES = C.log_frames or 600             -- how long log entries stay when the chat box is closed
+local LOG_ENTRIES = C.log_entries or 4
+local DIM_COLOR = C.dim or 0x66000000
+-- text box sizes (tuned with chat_tune.lua)
+local CHAR_W, LINE_H = C.char_w or 7.6, C.line_h or 14
+local PAD_X, PAD_Y = C.pad_x or 2, C.pad_y or 2
+local TEXT_DX, TEXT_DY = C.text_dx or -2, C.text_dy or -2
+local FONT_SIZE = C.font_size                       -- nil = BizHawk default
+local LOG_CHARS = math.floor((P.screen_w - 8 - 2 * PAD_X) / CHAR_W)
+local INPUT_CHARS = math.floor((P.screen_w - 4 - 2 * PAD_X) / CHAR_W)
+local INPUT_H = LINE_H + 2 * PAD_Y
+
+local PLAIN = { comma = ",", period = ".", semicolon = ";", apostrophe = "'",
+                slash = "/", minus = "-", equals = "=" }          -- slash, minus, equals: names guessed
+local SHIFTED = { comma = "<", period = ">", semicolon = ":", apostrophe = "\"",
+                  slash = "?", minus = "_", equals = "+" }
+local SHIFT_DIGIT = { ["1"] = "!", ["2"] = "@", ["3"] = "#", ["4"] = "$", ["5"] = "%",
+                      ["6"] = "^", ["7"] = "&", ["8"] = "*", ["9"] = "(", ["0"] = ")" }
+local IGNORE = { left = true, right = true, up = true, down = true, tab = true,
+                 ctrl = true, alt = true, capslock = true, numlock = true }
+
+local function to_char(k, shift)
+  local l = k:lower()
+  if l == "space" then return " " end
+  if #k == 1 then
+    if k:match("%a") then return shift and k:upper() or k:lower() end
+    if k:match("%d") then return shift and SHIFT_DIGIT[k] or k end
+  end
+  local kd = l:match("^keypad(%d)$")
+  if kd then return kd end
+  if shift and SHIFTED[l] then return SHIFTED[l] end
+  return PLAIN[l]
+end
+
+local function escape(t)   -- "|" separates fields, "%" is the escape character
+  return (t:gsub("[%%|]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+
+local function wrap(text, width)
+  local lines, line = {}, ""
+  for w0 in text:gmatch("%S+") do
+    local word = w0
+    while #word > width do   -- a word longer than a line is split
+      if line ~= "" then lines[#lines + 1] = line; line = "" end
+      lines[#lines + 1] = word:sub(1, width)
+      word = word:sub(width + 1)
+    end
+    if line == "" then
+      line = word
+    elseif #line + 1 + #word <= width then
+      line = line .. " " .. word
+    else
+      lines[#lines + 1] = line
+      line = word
+    end
+  end
+  if line ~= "" then lines[#lines + 1] = line end
+  return lines
+end
+
+local chat_open, chat_text = false, ""
+local chat_was = {}            -- keys held last frame
+local chat_unknown = {}
+local out = nil                -- message being sent: { id, text (escaped), untilf }
+local chat_counter = 0
+local okt, now_t = pcall(os.time)
+local chat_base = okt and now_t or 0
+local my_bubble, peer_bubble = nil, nil    -- { lines, untilf }
+local seen_chat = nil
+local log = {}                 -- { lines, frame }
+
+local function add_log(name, text, n)
+  log[#log + 1] = { lines = wrap(name .. ": " .. text, LOG_CHARS), frame = n }
+  if #log > 20 then table.remove(log, 1) end
+end
+
+local function send_chat(n)
+  local t = chat_text:match("^%s*(.-)%s*$")
+  if t == "" then return end
+  chat_counter = chat_counter + 1
+  out = { id = tostring(chat_base + chat_counter), text = escape(t), untilf = n + SEND_CHAT_FRAMES }
+  my_bubble = { lines = wrap(t, BUBBLE_CHARS), untilf = n + BUBBLE_FRAMES }
+  add_log("me", t, n)
+end
+
+-- a message from the other player arrives repeatedly; show it once
+local function on_chat(n)
+  if not remote or not remote.chat_id then return end
+  local key = remote.chat_id .. "|" .. remote.chat_text
+  if key == seen_chat then return end
+  seen_chat = key
+  add_log(remote.name, remote.chat_text, n)
+  peer_bubble = { lines = wrap(remote.chat_text, BUBBLE_CHARS), untilf = n + BUBBLE_FRAMES }
+end
+
+-- keyboard: T opens, Enter sends, Esc cancels. Returns true while the box is open.
+local function chat_keys(keys, n)
+  local shift = false
+  for k, v in pairs(keys) do
+    if v and k:lower():find("shift") then shift = true end
+  end
+  local pressed = {}
+  for k, v in pairs(keys) do
+    if v and not chat_was[k] then pressed[#pressed + 1] = k end
+  end
+  chat_was = {}
+  for k, v in pairs(keys) do if v then chat_was[k] = true end end
+
+  for _, k in ipairs(pressed) do
+    local l = k:lower()
+    if not chat_open then
+      if l == OPEN_KEY then chat_open, chat_text = true, "" end
+    elseif l == "enter" or l == "return" or l == "keypadenter" then
+      send_chat(n)
+      chat_open = false
+    elseif l == "escape" then
+      chat_open = false
+    elseif l == "backspace" then
+      chat_text = chat_text:sub(1, -2)
+    else
+      local c = to_char(k, shift)
+      if c then
+        if #chat_text < MAX_LEN then chat_text = chat_text .. c end
+      elseif not IGNORE[l] and not l:find("shift") and not l:find("^keypad") and not chat_unknown[k] then
+        chat_unknown[k] = true
+        console.log("chat: unmapped key " .. k)
+      end
+    end
+  end
+
+  if chat_open then   -- hold every game button off while typing
+    local j = joypad.get()
+    for k, v in pairs(j) do
+      if type(v) == "boolean" then j[k] = false end
+    end
+    joypad.set(j)
+  end
+  return chat_open
+end
+
+local function box_size(lines)
+  local w = 0
+  for _, l in ipairs(lines) do if #l > w then w = #l end end
+  return math.floor(w * CHAR_W + 2 * PAD_X + 0.5), #lines * LINE_H + 2 * PAD_Y
+end
+
+-- white box with black text, top-left at (x, y)
+local function draw_box(x, y, bw, bh, lines)
+  gui.drawRectangle(x, y, bw, bh, 0xFF000000, 0xFFFFFFFF)
+  for i, l in ipairs(lines) do
+    gui.drawString(x + PAD_X + TEXT_DX, y + PAD_Y + TEXT_DY + (i - 1) * LINE_H, l,
+      0xFF000000, 0x00000000, FONT_SIZE)
+  end
+end
+
+-- bubble: bottom centre at (cx, bottom), kept inside the game screen
+local function draw_bubble(cx, bottom, lines)
+  local bw, bh = box_size(lines)
+  local x = math.floor(cx - bw / 2)
+  local y = bottom - bh
+  x = math.max(P.screen_x + 1, math.min(x, P.screen_x + P.screen_w - bw - 1))
+  y = math.max(P.screen_y + 1, y)
+  draw_box(x, y, bw, bh, lines)
+end
+
+-- chat area: last messages, bottom left of the game screen, above the input box
+local function draw_log(n)
+  local y = P.screen_y + P.screen_h - INPUT_H - 6
+  local count = 0
+  for i = #log, 1, -1 do
+    local e = log[i]
+    if not chat_open and n - e.frame > LOG_FRAMES then break end
+    count = count + 1
+    if count > LOG_ENTRIES then break end
+    local bw, bh = box_size(e.lines)
+    y = y - bh
+    if y < P.screen_y + 20 then break end
+    draw_box(P.screen_x + 2, y, bw, bh, e.lines)
+    y = y - 2
+  end
+end
+
+local function draw_input(n)
+  local t = chat_text
+  if #t > INPUT_CHARS then t = t:sub(-INPUT_CHARS) end
+  local caret = (n % 60 < 30) and "_" or ""
+  draw_box(P.screen_x + 2, P.screen_y + P.screen_h - INPUT_H - 2, P.screen_w - 4, INPUT_H, { t .. caret })
+end
+
+-- ------------------------------------------------------------ remote player
+local function draw_remote(cx, cy, n)
   if not remote or not shown then return end
   step_shown()
   update_motion()
   if hidden() then return end
   if remote.matrix ~= u16(P.matrix) then return end
 
-  local dx = shown.x - cx
-  local dy = shown.y - cy
-  local d = 1 - P.persp_b * dy
-  if d < 0.2 then return end
-  local sx = math.floor(P.screen_x + P.center_x + P.persp_ax * dx / d + 0.5)
-  local sy = math.floor(P.screen_y + P.center_y + P.persp_ay * dy / d + 0.5)
-  if sx < P.screen_x or sx > P.screen_x + P.screen_w - 1 then return end
-  if sy < P.screen_y or sy > P.screen_y + P.screen_h - 1 then return end
+  local sx, sy, d = project(shown.x, shown.y, cx, cy)
+  if not sx then return end
 
   local ok, top = draw_sprite(sx, sy, d)
   if not ok then
@@ -179,6 +391,27 @@ local function draw_remote()
     top = sy - 12
   end
   gui.drawString(sx - 8, top - 12, remote.name, 0xFFFFFFFF, 0xC0000000)
+  if peer_bubble and n < peer_bubble.untilf then
+    draw_bubble(sx, top - 14, peer_bubble.lines)
+  end
+end
+
+-- bubble above this player's own character
+local function draw_local_bubble(cx, cy, n)
+  if not my_bubble or n >= my_bubble.untilf then return end
+  if hidden() then return end
+  local tx = u16(P.x_tile) + u16(P.x_frac) / 65536
+  local ty = u16(P.y_tile) + u16(P.y_frac) / 65536
+  local sx, sy, d = project(tx, ty, cx, cy)
+  if not sx then return end
+  local top = sy + SPR.off_y - SPR.cell_h * SPR.scale / d
+  draw_bubble(sx, math.floor(top) - 2, my_bubble.lines)
+end
+
+local function draw_world(n)
+  local cx, cy = cam_estimate()          -- every frame, keeps the history current
+  draw_remote(cx, cy, n)
+  draw_local_bubble(cx, cy, n)
 end
 
 -- ------------------------------------------------------------ battle viewer
@@ -200,8 +433,7 @@ local function exists(path)
 end
 
 pcall(client.setscreenshotosd, false)
-pcall(client.displaymessages, false)
-
+pcall(client.displaymessages, false)   -- hides BizHawk's "cap.png saved" toasts
 local okgc, GC = pcall(function() return luanet.import_type("System.GC") end)
 if not okgc then GC = nil end
 
@@ -215,16 +447,20 @@ local my_battle = false
 while true do
   local n = emu.framecount()
   local k = input.get()
-  if k["V"] and not was_v then view_on = not view_on end
-  if k["B"] and not was_b then show_top = not show_top end
+  chat_keys(k, n)
+  if not chat_open then   -- V and B must not react to typing
+    if k["V"] and not was_v then view_on = not view_on end
+    if k["B"] and not was_b then show_top = not show_top end
+  end
   was_v, was_b = k["V"], k["B"]
 
+  -- battle flag: on from the intro to the end (also during healing). The start flag only
+  -- turns on in real battles, so capture starts with it and stops when the battle flag drops.
   if not flag_on(P.battle) then
     my_battle = false
   elseif not P.battle_start or flag_on(P.battle_start) then
-    my_battle = true   -- stays on until the battle flag drops
+    my_battle = true
   end
-  
   local my_menu = flag_on(P.menu)
 
   if not failed and n % SEND_EVERY == 0 then
@@ -239,9 +475,11 @@ while true do
       local msg = string.format("%d|%d|%d|%d|%d|%d",
         matrix, u16(P.x_tile), u16(P.y_tile),
         u16(P.x_frac), u16(P.y_frac), u16(P.facing) // 16384)
+      if out and n < out.untilf then msg = msg .. "|" .. out.id .. "|" .. out.text end
       comm.socketServerSend(msg)
       remote = parse_other(comm.socketServerResponse())
       on_packet()
+      on_chat(n)
     end)
     if not ok then
       console.log("send error: " .. tostring(err))
@@ -255,10 +493,14 @@ while true do
     last_cap = n
   end
   if mirror_active and n % CACHE_EVERY == 0 then gui.clearImageCache() end
+  -- forced .NET garbage collection: without it BizHawk's memory keeps growing with screenshots
   if GC and n % 60 == 0 and n - last_cap < 180 then pcall(function() GC.Collect() end) end
 
   gui.clearGraphics()   -- required: without it a stale sprite stays on screen
-  local okd, errd = pcall(draw_remote)
+  if chat_open then     -- dim the picture while typing
+    gui.drawRectangle(0, 0, client.bufferwidth(), client.bufferheight(), 0x00000000, DIM_COLOR)
+  end
+  local okd, errd = pcall(draw_world, n)
   if not okd then console.log("draw error: " .. tostring(errd)); remote = nil; shown = nil end
 
   -- the other player's battle on this player's bottom screen
@@ -277,5 +519,10 @@ while true do
         0xFFFFFFFF, 0xC0000000)
     end
   end
+  local okc, errc = pcall(function()
+    draw_log(n)
+    if chat_open then draw_input(n) end
+  end)
+  if not okc then console.log("chat draw error: " .. tostring(errc)) end
   emu.frameadvance()
 end
