@@ -110,7 +110,7 @@ Type your message and press **Enter** to send it, or **Esc** to cancel. Messages
 - Recent messages are also listed in a small chat area at the bottom left of the game screen.
 - Game buttons are blocked while the box is open, but BizHawk's own hotkeys still work. Digit keys change
   the savestate slot (BizHawk hotkey), so keep that in mind if you use quick-save.
-- Both players need this version of `lua\socket_pos.lua` and the profile. Nothing changes in `helper.exe`.
+- Both players need this version of `lua\socket_pos.lua` and the profile.
 - Settings (key, length, display time, box sizes) are in the `chat` table in `lua\profile_pokemon_black_eu.lua`.
   To resize the boxes, run `lua\chat_test.lua` instead of `socket_pos.lua` (Up/Down select a value,
   Left/Right change it, P prints the line to copy into the profile).
