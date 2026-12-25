@@ -19,6 +19,7 @@ end
 local DIR = script_dir()
 local P = dofile(DIR .. PROFILE_FILE)
 assert(P.battle and P.menu, "add the battle and menu entries to the profile")
+assert(P.height and P.cam3d and P.cam_yaw, "add height, cam3d and cam_yaw to the profile")
 local SPR = P.sprite
 local SPR_PATH = DIR .. SPR.file
 local CAP_FILE = DIR .. "cap.png"
@@ -26,10 +27,12 @@ local TOP_FILE = DIR .. "peer_top.jpg"
 local BOT_FILE = DIR .. "peer_bottom.jpg"
 local function u16(a) return memory.read_u16_le(a - P.base, P.domain) end
 local function u8(a) return memory.read_u8(a - P.base, P.domain) end
+local function s32(a) return memory.read_s32_le(a - P.base, P.domain) end
+local function my_height() return s32(P.height) end
 
 comm.socketServerSetTimeout(2000)  -- unit unverified
 
--- Reply is "none" or "name|matrix|x|y|xfrac|yfrac|dir[|chat_id|chat_text]|age_ms"
+-- Reply is "none" or "name|matrix|x|y|xfrac|yfrac|dir|height[|chat_id|chat_text]|age_ms"
 -- (the chat fields are only present while the other player is sending a message)
 local function unescape(t)
   return (t:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
@@ -39,15 +42,15 @@ local function parse_other(r)
   if not r or r == "none" then return nil end
   local f = {}
   for part in string.gmatch(r, "[^|]+") do f[#f + 1] = part end
-  if #f < 8 then return nil end
+  if #f < 9 then return nil end
   local o = {
     name = f[1], matrix = tonumber(f[2]),
     x = tonumber(f[3]), y = tonumber(f[4]),
     xf = tonumber(f[5]), yf = tonumber(f[6]),
-    dir = tonumber(f[7]), age = tonumber(f[#f]),
+    dir = tonumber(f[7]), h = tonumber(f[8]) / 65536, age = tonumber(f[#f]),
   }
-  if #f >= 10 then
-    o.chat_id, o.chat_text = f[8], unescape(f[9])
+  if #f >= 11 then
+    o.chat_id, o.chat_text = f[9], unescape(f[10])
   end
   return o
 end
@@ -67,37 +70,17 @@ local function on_packet()
      or shown.matrix ~= remote.matrix
      or math.abs(tx - shown.x) > P.snap_dist
      or math.abs(ty - shown.y) > P.snap_dist then
-    shown = { x = tx, y = ty, matrix = remote.matrix }   -- snap
+    shown = { x = tx, y = ty, h = remote.h, matrix = remote.matrix }   -- snap
   end
   shown.tx, shown.ty = tx, ty
+  shown.th = remote.h
 end
 
 local function step_shown()
   if not shown then return end
   shown.x = shown.x + (shown.tx - shown.x) * P.smooth
   shown.y = shown.y + (shown.ty - shown.y) * P.smooth
-end
-
--- camera with a velocity-based correction (RAM value runs ahead of the picture)
-local hist = {}
-local HIST_N = 4
-
-local function cam_estimate()
-  local cx = u16(P.cam_x_tile) + u16(P.cam_x_frac) / 65536
-  local cy = u16(P.cam_y_tile) + u16(P.cam_y_frac) / 65536
-  local last = hist[#hist]
-  if last and (math.abs(cx - last.x) > 2 or math.abs(cy - last.y) > 2) then
-    hist = {}   -- camera jumped (map change): forget old motion
-  end
-  hist[#hist + 1] = { x = cx, y = cy }
-  if #hist > HIST_N + 1 then table.remove(hist, 1) end
-  local n = #hist - 1
-  local vx, vy = 0, 0
-  if n > 0 then
-    vx = (cx - hist[1].x) / n
-    vy = (cy - hist[1].y) / n
-  end
-  return cx + vx * P.cam_lag, cy + vy * P.cam_lag
+  shown.h = shown.h + (shown.th - shown.h) * P.smooth
 end
 
 -- fallback marker if the sprite cannot be drawn
@@ -115,24 +98,42 @@ local function draw_arrow(sx, sy, dir)
 end
 
 -- walk/run animation state from the smoothed position
-local motion = { v = 0, phase = 0, px = nil, py = nil }
+local motion = { v = 0, phase = 0, px = nil, py = nil, hx = nil, hy = nil }
 
 local function update_motion()
-  if not shown then motion.px = nil; motion.v = 0; return end
+  if not shown then motion.px, motion.hx = nil, nil; motion.v = 0; return end
   if motion.px then
     local ddx, ddy = shown.x - motion.px, shown.y - motion.py
     local dist = math.sqrt(ddx * ddx + ddy * ddy)
     if dist > 2 then dist = 0 end   -- snap or teleport, not movement
+    if dist > 0.01 then motion.hx, motion.hy = ddx, ddy end
     motion.v = motion.v * 0.8 + dist * 0.2
     motion.phase = motion.phase + dist
   end
   motion.px, motion.py = shown.x, shown.y
 end
 
+-- true where the camera is rotated (listed areas cover spots where the angle passes through 0)
+local function in_follow()
+  if u16(P.cam_yaw) ~= 0 then return true end
+  return P.follow_areas and P.follow_areas[u16(P.matrix)]
+end
+
+local function to_view(dx, dy)   -- map offset -> offset as the camera sees it
+  local a = u16(P.cam_yaw) / 65536 * 2 * math.pi
+  return dx * math.cos(a) - dy * math.sin(a), dx * math.sin(a) + dy * math.cos(a)
+end
+
 local warned = false
 
 local function draw_sprite(sx, sy, d)
-  local row = SPR.row[remote.dir]
+  local dir = remote.dir
+  if in_follow() and motion.hx then   -- rotated camera: face the way he moves on my screen
+    local vx, vy = to_view(motion.hx, motion.hy)
+    if math.abs(vx) > math.abs(vy) then dir = vx > 0 and 3 or 1
+    else dir = vy > 0 and 2 or 0 end
+  end
+  local row = SPR.row[dir]
   if not row then return false end
   local col = SPR.idle
   if motion.v > 0.015 then
@@ -165,16 +166,46 @@ local function hidden()
   return false
 end
 
--- game position (tiles, relative to the camera) -> screen pixels; nil if off the game screen
-local function project(tx, ty, cx, cy)
-  local dx, dy = tx - cx, ty - cy
-  local d = 1 - P.persp_b * dy
-  if d < 0.2 then return nil end
-  local sx = math.floor(P.screen_x + P.center_x + P.persp_ax * dx / d + 0.5)
-  local sy = math.floor(P.screen_y + P.center_y + P.persp_ay * dy / d + 0.5)
+-- real 3D camera: position and look-at point, each stored as x, height, y
+local cam3, hist3 = nil, {}
+local function update_cam3d()
+  local C3 = P.cam3d
+  local c = {}
+  for i = 0, 2 do
+    c[i + 1] = s32(C3.eye + i * 4) / 65536
+    c[i + 4] = s32(C3.look + i * 4) / 65536
+  end
+  local last = hist3[#hist3]
+  if last and (math.abs(c[1] - last[1]) > 2 or math.abs(c[3] - last[3]) > 2) then hist3 = {} end
+  hist3[#hist3 + 1] = c
+  if #hist3 > 5 then table.remove(hist3, 1) end
+  local n = #hist3 - 1
+  cam3 = {}
+  for i = 1, 6 do   -- same lag correction as before (RAM runs ahead of the picture)
+    cam3[i] = c[i] + (n > 0 and (c[i] - hist3[1][i]) / n or 0) * P.cam_lag
+  end
+end
+
+-- map position and height -> screen pixels; nil if off the game screen
+local function project(tx, ty, th)
+  if not cam3 then return nil end
+  local C3 = P.cam3d
+  local ex, eh, ey = cam3[1], cam3[2], cam3[3]
+  local fx, fh, fy = cam3[4] - ex, cam3[5] - eh, cam3[6] - ey
+  local len, flat = math.sqrt(fx * fx + fh * fh + fy * fy), math.sqrt(fx * fx + fy * fy)
+  if flat < 0.001 then return nil end   -- camera not ready (map change)
+  local rx, ry = -fy / flat, fx / flat
+  fx, fh, fy = fx / len, fh / len, fy / len
+  local dx, dh, dy = tx - ex, th + C3.foot - eh, ty - ey
+  local depth = dx * fx + dh * fh + dy * fy
+  if depth < 1 then return nil end
+  local right = dx * rx + dy * ry
+  local up = dx * (-ry * fh) + dh * (ry * fx - rx * fy) + dy * (rx * fh)
+  local sx = math.floor(P.screen_x + P.screen_w / 2 + C3.f * right / depth + 0.5)
+  local sy = math.floor(P.screen_y + P.screen_h / 2 - C3.f * up / depth - SPR.off_y + 0.5)
   if sx < P.screen_x or sx > P.screen_x + P.screen_w - 1 then return nil end
   if sy < P.screen_y or sy > P.screen_y + P.screen_h - 1 then return nil end
-  return sx, sy, d
+  return sx, sy, depth * P.persp_ax / C3.f   -- third value sets the sprite size
 end
 
 -- ------------------------------------------------------------ chat
@@ -292,7 +323,14 @@ local function chat_keys(keys, n)
   chat_was = {}
   for k, v in pairs(keys) do if v then chat_was[k] = true end end
 
-  for _, k in ipairs(pressed) do
+  for _, raw in ipairs(pressed) do
+    -- a combined name such as "Shift+T" is split into its modifier and the key itself
+    local k, sh = raw, shift
+    local base = raw:match("^.*%+(.+)$")
+    if base then
+      k = base
+      if raw:lower():find("shift") then sh = true end
+    end
     local l = k:lower()
     if not chat_open then
       if l == OPEN_KEY then chat_open, chat_text = true, "" end
@@ -304,12 +342,12 @@ local function chat_keys(keys, n)
     elseif l == "backspace" then
       chat_text = chat_text:sub(1, -2)
     else
-      local c = to_char(k, shift)
+      local c = to_char(k, sh)
       if c then
         if #chat_text < MAX_LEN then chat_text = chat_text .. c end
-      elseif not IGNORE[l] and not l:find("shift") and not l:find("^keypad") and not chat_unknown[k] then
-        chat_unknown[k] = true
-        console.log("chat: unmapped key " .. k)
+      elseif not IGNORE[l] and not l:find("shift") and not l:find("^keypad") and not chat_unknown[raw] then
+        chat_unknown[raw] = true
+        console.log("chat: unmapped key " .. raw)
       end
     end
   end
@@ -393,14 +431,14 @@ local function draw_input(n)
 end
 
 -- ------------------------------------------------------------ remote player
-local function draw_remote(cx, cy, n)
+local function draw_remote(n)
   if not remote or not shown then return end
   step_shown()
   update_motion()
   if hidden() then return end
   if remote.matrix ~= u16(P.matrix) then return end
 
-  local sx, sy, d = project(shown.x, shown.y, cx, cy)
+  local sx, sy, d = project(shown.x, shown.y, shown.h)
   if not sx then return end
 
   local ok, top = draw_sprite(sx, sy, d)
@@ -417,12 +455,12 @@ local function draw_remote(cx, cy, n)
 end
 
 -- bubble above this player's own character
-local function draw_local_bubble(cx, cy, n)
+local function draw_local_bubble(n)
   if not my_bubble or n >= my_bubble.untilf then return end
   if hidden() then return end
   local tx = u16(P.x_tile) + u16(P.x_frac) / 65536
   local ty = u16(P.y_tile) + u16(P.y_frac) / 65536
-  local sx, sy, d = project(tx, ty, cx, cy)
+  local sx, sy, d = project(tx, ty, my_height() / 65536)
   if not sx then return end
   local top = sy + SPR.off_y - SPR.cell_h * SPR.scale / d
   draw_bubble(sx, math.floor(top) - 2, my_bubble.lines)
@@ -433,7 +471,6 @@ local AR = P.arrow or {}
 local AR_ON = AR.enabled ~= false
 local AR_DEBUG = AR.debug == true
 local JUMP_TILES = AR.jump_tiles or 8         -- bigger position change at an area change = jump
-local SETTLE_FRAMES = AR.settle_frames or 10  -- wait after own area change before comparing positions
 local ARRIVE_TILES = AR.arrive_tiles or 3     -- a last-known spot this close needs no arrow
 local AR_MARGIN = AR.margin or 14
 local AR_SIZE = AR.size or 14
@@ -458,51 +495,52 @@ local function union(a, b)
 end
 local function far(x1, y1, x2, y2) return math.max(math.abs(x1 - x2), math.abs(y1 - y2)) end
 
-local me, me_pending = nil, nil         -- own state { m, x, y } and an area change being checked
-local r_last = nil                      -- previous sample of the other player
+local me, me_pending = nil, nil         -- own state { m, x, y } and an area change being watched
+local r_last, r_pending = nil, nil      -- previous sample of the other player
 local arrived = nil                     -- last-known spot we are already standing at
+local WATCH_FRAMES = AR.watch_frames or 120   -- how long to watch for a jump after an area change
 
 local function track_me()
   local m = u16(P.matrix)
   local x = u16(P.x_tile) + u16(P.x_frac) / 65536
   local y = u16(P.y_tile) + u16(P.y_frac) / 65536
   if not me then me = { m = m, x = x, y = y }; return end
+  if m ~= me.m then me_pending = { from = me.m, left = WATCH_FRAMES, jumped = false } end
   if me_pending then
-    me_pending.frames = me_pending.frames - 1
-    if me_pending.frames <= 0 then
-      local from = me_pending.from
-      local d = far(x, y, from.x, from.y)
-      if d <= JUMP_TILES then union(from.m, m) end
+    if far(x, y, me.x, me.y) > JUMP_TILES then me_pending.jumped = true end
+    me_pending.left = me_pending.left - 1
+    if me_pending.left <= 0 then
+      if not me_pending.jumped then union(me_pending.from, m) end
       if AR_DEBUG then
-        console.log(string.format("[arrow] my area %d -> %d, moved %.1f tiles: %s", from.m, m, d,
-          d <= JUMP_TILES and "continuous" or "jump"))
+        console.log(string.format("[arrow] my area %d -> %d: %s", me_pending.from, m,
+          me_pending.jumped and "jump" or "continuous"))
       end
-      me = { m = m, x = x, y = y }
       me_pending = nil
     end
-    return
   end
-  if m ~= me.m then
-    me_pending = { from = me, frames = SETTLE_FRAMES }   -- position may lag the area value
-  else
-    me.x, me.y = x, y
-  end
+  me = { m = m, x = x, y = y }
 end
 
--- runs when a reply arrives. Remembers where the other player was last seen in each frame, so after a jump
--- (a building) the spot where he left that frame is kept, whatever you do in between.
+-- runs when a reply arrives. Remembers where the other player was last seen in each frame.
 local function track_remote()
-  if not remote then r_last, lastpos, arrived = nil, {}, nil; return end
+  if not remote then r_last, r_pending, lastpos, arrived = nil, nil, {}, nil; return end
+  local now = emu.framecount()
   local s = { m = remote.matrix, x = remote.x + remote.xf / 65536, y = remote.y + remote.yf / 65536 }
-  if r_last and s.m ~= r_last.m then
-    local d = far(s.x, s.y, r_last.x, r_last.y)
-    if d <= JUMP_TILES then union(r_last.m, s.m) end   -- continuous: one coordinate frame
-    if AR_DEBUG then
-      console.log(string.format("[arrow] peer area %d -> %d, moved %.1f tiles: %s", r_last.m, s.m, d,
-        d <= JUMP_TILES and "continuous" or "jump"))
+  if r_last then
+    if s.m ~= r_last.m then r_pending = { from = r_last.m, untilf = now + WATCH_FRAMES, jumped = false } end
+    if r_pending then
+      if far(s.x, s.y, r_last.x, r_last.y) > JUMP_TILES then r_pending.jumped = true end
+      if now >= r_pending.untilf then
+        if not r_pending.jumped then union(r_pending.from, s.m) end
+        if AR_DEBUG then
+          console.log(string.format("[arrow] peer area %d -> %d: %s", r_pending.from, s.m,
+            r_pending.jumped and "jump" or "continuous"))
+        end
+        r_pending = nil
+      end
     end
   end
-  lastpos[find(s.m)] = { x = s.x, y = s.y, t = emu.framecount() }
+  lastpos[find(s.m)] = { x = s.x, y = s.y, t = now }
   r_last = s
 end
 
@@ -526,7 +564,8 @@ local function draw_peer_arrow(sprite_drawn)
     arrived = nil
   end
 
-  local vx, vy = P.persp_ax * dx, P.persp_ay * dy     -- direction as it appears on screen
+  local view_x, view_y = to_view(dx, dy)              -- turn the map offset into the camera's view
+  local vx, vy = P.persp_ax * view_x, P.persp_ay * view_y
   local len = math.sqrt(vx * vx + vy * vy)
   if len < 1 then return end
   vx, vy = vx / len, vy / len
@@ -555,9 +594,9 @@ end
 local arrow_err_shown = false
 local function draw_world(n)
   local ok1, e1 = pcall(track_me)
-  local cx, cy = cam_estimate()          -- every frame, keeps the history current
-  local drawn = draw_remote(cx, cy, n)
-  draw_local_bubble(cx, cy, n)
+  update_cam3d()                         -- every frame, keeps the history current
+  local drawn = draw_remote(n)
+  draw_local_bubble(n)
   local ok2, e2 = pcall(draw_peer_arrow, drawn)
   if (not ok1 or not ok2) and not arrow_err_shown then
     arrow_err_shown = true
@@ -623,9 +662,9 @@ while true do
         settle = settle - 1
         return
       end
-      local msg = string.format("%d|%d|%d|%d|%d|%d",
+      local msg = string.format("%d|%d|%d|%d|%d|%d|%d",
         matrix, u16(P.x_tile), u16(P.y_tile),
-        u16(P.x_frac), u16(P.y_frac), u16(P.facing) // 16384)
+        u16(P.x_frac), u16(P.y_frac), u16(P.facing) // 16384, my_height())
       if out and n < out.untilf then msg = msg .. "|" .. out.id .. "|" .. out.text end
       comm.socketServerSend(msg)
       remote = parse_other(comm.socketServerResponse())

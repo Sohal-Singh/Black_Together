@@ -115,4 +115,14 @@ return {
     { addr = 0x022565E8, eq = 1 },   -- battle (and healing)
     { addr = 0x022150AC, eq = 20 },             -- menus and door fades (36 when closed)
   },
+
+  height       = 0x0224F914,
+  cam_yaw      = 0x0228AF46,
+  follow_areas = { [28] = true },
+  cam3d = {
+    eye = 0x0228AF00,
+    look = 0x02282334,
+    f = 266.6,
+    foot = 0.25,
+  },
 }
